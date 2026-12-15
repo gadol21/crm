@@ -5,6 +5,7 @@ import type {
   ImportTableDescription,
 } from "../shared/types.js";
 import { api, esc, qs, serverDown, toast } from "./api.js";
+import { clearDialogFeedback, withFormBusy } from "./ui.js";
 
 interface ImportUiState {
   id: string | null;
@@ -22,7 +23,9 @@ export function initImportDialog(reload: () => Promise<void>): void {
   const commitBtn = qs<HTMLButtonElement>("#impCommit");
   const cancelBtn = qs<HTMLButtonElement>("#impCancel");
   const fileInput = qs<HTMLInputElement>("#fileInput");
+  const urlForm = qs<HTMLFormElement>("#urlForm");
   const urlInput = qs<HTMLInputElement>("#urlInput");
+  const pickBtn = qs<HTMLButtonElement>("#pickBtn");
   const dz = qs("#dropZone");
 
   function impShow(step: 1 | 2 | 3): void {
@@ -31,29 +34,40 @@ export function initImportDialog(reload: () => Promise<void>): void {
     step3.hidden = step !== 3;
     commitBtn.hidden = step !== 2;
     cancelBtn.textContent = step === 3 ? "סגור" : "ביטול";
+
+    if (step === 2) {
+      step2.querySelector<HTMLElement>(".imp-sum")?.focus();
+    } else if (step === 3) {
+      step3.querySelector<HTMLElement>(".res-grid")?.focus();
+    }
   }
 
   function impMsg(text: string, isError = false): void {
     const el = qs("#impMsg");
     el.textContent = text || "";
     el.classList.toggle("err", isError);
+    el.setAttribute("role", isError ? "alert" : "status");
   }
 
   qs("#importBtn").addEventListener("click", () => {
+    clearDialogFeedback(dlg);
     impMsg("");
     impShow(1);
     dlg.showModal();
   });
-  cancelBtn.addEventListener("click", () => dlg.close());
-  qs("#pickBtn").addEventListener("click", () => fileInput.click());
+
+  pickBtn.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", () => {
     const file = fileInput.files?.[0];
     if (file) void uploadFile(file);
   });
 
   dz.addEventListener("click", (e) => {
-    if (e.target === dz) fileInput.click();
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("#pickBtn") || target === fileInput) return;
+    fileInput.click();
   });
+
   for (const ev of ["dragenter", "dragover"] as const) {
     dz.addEventListener(ev, (e) => {
       e.preventDefault();
@@ -77,6 +91,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
   }
 
   async function uploadFile(file: File): Promise<void> {
+    clearDialogFeedback(dlg);
     impMsg(`קורא את ${file.name}…`);
     try {
       const res = await fetch("/api/import/file", {
@@ -93,17 +108,20 @@ export function initImportDialog(reload: () => Promise<void>): void {
     fileInput.value = "";
   }
 
-  qs<HTMLFormElement>("#urlForm").addEventListener("submit", async (e) => {
+  urlForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    clearDialogFeedback(dlg);
     impMsg("טוען מגוגל…");
-    try {
-      const data = await api<ImportStartResponse>("POST", "/api/import/url", {
-        url: urlInput.value,
-      });
-      startReview(data);
-    } catch (err) {
-      impMsg(err instanceof Error ? err.message : String(err), true);
-    }
+    await withFormBusy(urlForm, async () => {
+      try {
+        const data = await api<ImportStartResponse>("POST", "/api/import/url", {
+          url: urlInput.value,
+        });
+        startReview(data);
+      } catch (err) {
+        impMsg(err instanceof Error ? err.message : String(err), true);
+      }
+    });
   });
 
   function startReview(data: ImportStartResponse): void {
@@ -125,7 +143,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
         (h, i) => `
       <div class="map-cell ${t.fields[i] === "ignore" ? "dim" : ""}">
         <div class="map-head" title="${esc(h)}">${esc(h)}</div>
-        <select class="map-sel" data-t="${t.index}" data-c="${i}">${opts(t.fields[i] ?? "ignore")}</select>
+        <select class="map-sel" data-t="${t.index}" data-c="${i}" aria-label="שיוך עמודה ${esc(h)}">${opts(t.fields[i] ?? "ignore")}</select>
         <small>${esc(t.detail[i]?.reason ?? "")}</small>
       </div>`,
       )
@@ -133,8 +151,8 @@ export function initImportDialog(reload: () => Promise<void>): void {
     const rows = t.preview
       .map(
         (p) => `<tr>
-        <td>${p.row}</td><td><b>${esc(p.full_name)}</b></td><td>${esc(p.organization)}</td>
-        <td dir="ltr">${esc(p.phone) || "—"}</td><td dir="ltr">${esc(p.email) || "—"}</td>
+        <td class="num-cell">${p.row}</td><td><b>${esc(p.full_name)}</b></td><td>${esc(p.organization)}</td>
+        <td dir="ltr" class="num-cell">${esc(p.phone) || "—"}</td><td dir="ltr">${esc(p.email) || "—"}</td>
         <td>${esc(p.city) || "—"}</td>
         <td><span class="badge ${p.needs_review ? "review" : ""}">${esc(p.product_title)}</span>${p.matched.length ? `<br><small>זוהה: ${esc(p.matched.join(", "))}</small>` : ""}</td>
         <td class="warn">${esc(p.warnings.join(" · "))}</td></tr>`,
@@ -149,8 +167,8 @@ export function initImportDialog(reload: () => Promise<void>): void {
         <span class="imp-stats">${t.valid_count} מתוך ${t.row_count} שורות תקינות${t.needs_review ? ` · <span class="warn">${t.needs_review} לסיווג ידני</span>` : ""}${t.warning_count ? ` · ${t.warning_count} עם אזהרות` : ""}${t.has_header ? "" : " · לא נמצאה שורת כותרות"}</span>
       </header>
       <div class="map-grid">${map}</div>
-      <div class="prev-wrap"><table class="prev">
-        <thead><tr><th>שורה</th><th>שם</th><th>ארגון</th><th>טלפון</th><th>אימייל</th><th>עיר</th><th>קטגוריה</th><th>הערות המערכת</th></tr></thead>
+      <div class="prev-wrap" tabindex="0" role="region" aria-label="תצוגה מקדימה של ${esc(t.name)}"><table class="prev">
+        <thead><tr><th scope="col">שורה</th><th scope="col">שם</th><th scope="col">ארגון</th><th scope="col">טלפון</th><th scope="col">אימייל</th><th scope="col">עיר</th><th scope="col">קטגוריה</th><th scope="col">הערות המערכת</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="8">אין שורות תקינות. בדוק את המיפוי למעלה.</td></tr>`}</tbody>
       </table></div>
       ${skipped}
@@ -159,7 +177,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
 
   function renderReview(): void {
     const d = imp.data!;
-    step2.innerHTML = `<p class="imp-sum">מקור: <b>${esc(d.source)}</b> · ${d.tables.length === 1 ? "נמצאה טבלה אחת" : `נמצאו ${d.tables.length} טבלאות`}.
+    step2.innerHTML = `<p class="imp-sum" tabindex="-1">מקור: <b>${esc(d.source)}</b> · ${d.tables.length === 1 ? "נמצאה טבלה אחת" : `נמצאו ${d.tables.length} טבלאות`}.
       בדוק שהעמודות זוהו נכון (אפשר לשנות בתפריטים), ואשר.</p>${d.tables.map(tableHtml).join("")}`;
     updateCommit();
   }
@@ -192,7 +210,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
       imp.use[idx] = (res.tables[idx]?.valid_count ?? 0) > 0;
       renderReview();
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
+      toast(err instanceof Error ? err.message : String(err), "error");
     }
   });
 
@@ -200,6 +218,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
     if (!imp.data) return;
     const tables = imp.data.tables.map((t) => t.index).filter((i) => imp.use[i]);
     commitBtn.disabled = true;
+    commitBtn.setAttribute("aria-busy", "true");
     try {
       const r = await api<ImportCommitResponse>("POST", "/api/import/commit", {
         import_id: imp.id,
@@ -208,8 +227,10 @@ export function initImportDialog(reload: () => Promise<void>): void {
       showResult(r);
       await reload();
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
+      toast(err instanceof Error ? err.message : String(err), "error");
       commitBtn.disabled = false;
+    } finally {
+      commitBtn.removeAttribute("aria-busy");
     }
   });
 
@@ -218,7 +239,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
       .map(([k, v]) => `<li>${esc(k)}: ${v}</li>`)
       .join("");
     step3.innerHTML = `
-      <div class="res-grid">
+      <div class="res-grid" tabindex="-1">
         <div class="res ok"><b>${r.created}</b>כרטיסים חדשים</div>
         <div class="res"><b>${r.updated}</b>עודכנו (כפילויות)</div>
         <div class="res"><b>${r.unchanged}</b>ללא שינוי</div>

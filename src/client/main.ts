@@ -19,13 +19,29 @@ import {
 import { hydrateIcons, renderIcon } from "./icons.js";
 import { initImportDialog } from "./import.js";
 import { initSettingsDialog } from "./settings.js";
+import {
+  announcePolite,
+  clearDialogFeedback,
+  confirmAction,
+  initPlatformEnhancements,
+  withBusy,
+  withFormBusy,
+} from "./ui.js";
 
 hydrateIcons();
+initPlatformEnhancements();
+
+const mobileQuery = window.matchMedia("(max-width: 840px)");
 
 let state: AppStateResponse | null = null;
 let editingId: number | null = null;
 let sortKey: SortKey = "next_contact_date";
 let sortDir: SortDir = "asc";
+let lastLoadedAt = 0;
+
+interface MovableParentNode extends ParentNode {
+  moveBefore?: (node: Node, child: Node | null) => void;
+}
 
 function localTodayIso(): string {
   const d = new Date();
@@ -65,12 +81,26 @@ function defaultStatusKey(): string {
   return hasNew ? hasNew.key : (statuses[0]?.key ?? "");
 }
 
+function sortColumnLabel(key: SortKey): string {
+  switch (key) {
+    case "full_name":
+      return "שם מלא";
+    case "next_contact_date":
+      return "התאריך הבא ליצירת קשר";
+    case "status":
+      return "סטטוס";
+    case "created_at":
+      return "תאריך יצירה";
+  }
+}
+
 async function load(): Promise<void> {
   try {
     state = await api<AppStateResponse>("GET", "/api/state");
+    lastLoadedAt = Date.now();
     render();
   } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
+    toast(err instanceof Error ? err.message : String(err), "error");
   }
 }
 
@@ -176,7 +206,9 @@ function syncFilterControls(): void {
   toggleBtn.classList.toggle("has-active", secondaryCount > 0);
 
   document.querySelectorAll<HTMLButtonElement>("#mobileQuickDates .qchip").forEach((chip) => {
-    chip.classList.toggle("on", (chip.dataset.qdate ?? "") === f.nextContact);
+    const active = (chip.dataset.qdate ?? "") === f.nextContact;
+    chip.classList.toggle("on", active);
+    chip.setAttribute("aria-pressed", String(active));
   });
 
   const mobileSort = qs<HTMLSelectElement>("#mobileSort");
@@ -230,9 +262,14 @@ function renderProductsCell(products: string[]): string {
     .join("")}</div>`;
 }
 
-function sortIndicator(key: SortKey): string {
+function sortIndicatorHtml(key: SortKey): string {
   if (sortKey !== key) return "";
-  return renderIcon(sortDir === "asc" ? "arrow-up" : "arrow-down", { size: 13, className: "sort-icon" });
+  return renderIcon(sortDir === "asc" ? "arrow-up" : "arrow-down", { size: 13 });
+}
+
+function sortHeaderAttr(key: SortKey): string {
+  if (sortKey !== key) return "";
+  return ` aria-sort="${sortDir === "asc" ? "ascending" : "descending"}"`;
 }
 
 function buildStatusOptions(customerStatus: string): string {
@@ -278,23 +315,123 @@ function renderMobileCards(customers: Customer[]): string {
           <select class="status-inline" data-status-customer="${c.id}" aria-label="סטטוס עבור ${esc(c.full_name)}">
             ${buildStatusOptions(c.status)}
           </select>
-          ${c.phone ? `<span class="m-meta-item">${renderIcon("phone", { size: 13 })}<span dir="ltr">${esc(c.phone)}</span></span>` : ""}
+          ${c.phone ? `<span class="m-meta-item num-cell">${renderIcon("phone", { size: 13 })}<span dir="ltr">${esc(c.phone)}</span></span>` : ""}
           ${location ? `<span class="m-meta-item">${renderIcon("map-pin", { size: 13 })}<span>${esc(location)}</span></span>` : ""}
           ${c.email ? `<span class="m-meta-item m-email">${renderIcon("mail", { size: 13 })}<span class="m-email-text" dir="ltr">${esc(c.email)}</span></span>` : ""}
-          ${c.id_number ? `<span class="m-meta-item" dir="ltr">ת"ז/ח"פ: ${esc(c.id_number)}</span>` : ""}
+          ${c.id_number ? `<span class="m-meta-item num-cell" dir="ltr">ת"ז/ח"פ: ${esc(c.id_number)}</span>` : ""}
         </div>
         ${prodsHtml}
         ${c.notes ? `<div class="m-notes">${esc(c.notes)}</div>` : ""}
         <div class="m-card-actions">
-          ${c.phone ? `<a class="m-act-btn btn-call" href="tel:${esc(phoneHref)}">${renderIcon("phone", { size: 15 })}<span>התקשר</span></a>` : ""}
-          <button type="button" class="m-act-btn btn-wa" data-act="wa" data-id="${c.id}" ${c.phone ? "" : "disabled"}>${renderIcon("whatsapp", { size: 15 })}<span>וואטסאפ</span></button>
-          <button type="button" class="m-act-btn btn-mail" data-act="mail" data-id="${c.id}" ${c.email ? "" : "disabled"}>${renderIcon("mail", { size: 15 })}<span>מייל</span></button>
-          <button type="button" class="m-act-btn btn-edit" data-act="edit" data-id="${c.id}">${renderIcon("pencil", { size: 15 })}<span>כרטיס</span></button>
+          ${c.phone ? `<a class="m-act-btn btn-call" href="tel:${esc(phoneHref)}" aria-label="התקשר ל-${esc(c.full_name)}">${renderIcon("phone", { size: 15 })}<span>התקשר</span></a>` : ""}
+          <button type="button" class="m-act-btn btn-wa" data-act="wa" data-id="${c.id}" ${c.phone ? "" : "disabled"} aria-label="שלח וואטסאפ ל-${esc(c.full_name)}">${renderIcon("whatsapp", { size: 15 })}<span>וואטסאפ</span></button>
+          <button type="button" class="m-act-btn btn-mail" data-act="mail" data-id="${c.id}" ${c.email ? "" : "disabled"} aria-label="שלח מייל ל-${esc(c.full_name)}">${renderIcon("mail", { size: 15 })}<span>מייל</span></button>
+          <button type="button" class="m-act-btn btn-edit" data-act="edit" data-id="${c.id}" aria-label="פתח כרטיס לקוח של ${esc(c.full_name)}">${renderIcon("pencil", { size: 15 })}<span>כרטיס</span></button>
         </div>
       </article>`;
     })
     .join("");
   return `<div class="mobile-cards">${cards}</div>`;
+}
+
+function renderDesktopTable(customers: Customer[]): string {
+  const rows = customers
+    .map(
+      (c) => `<tr data-customer-id="${c.id}">
+        <td class="col-name">
+          <button type="button" class="name-link" data-act="edit" data-id="${c.id}">${esc(c.full_name)}</button>
+          ${c.organization ? `<div class="sub-meta">${esc(c.organization)}</div>` : ""}
+        </td>
+        <td dir="ltr" class="num-cell">${esc(c.id_number) || '<span class="muted">—</span>'}</td>
+        <td dir="ltr" class="num-cell">${esc(c.phone) || '<span class="muted">—</span>'}</td>
+        <td dir="ltr">${c.email ? `<a class="email-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '<span class="muted">—</span>'}</td>
+        <td class="col-addr">${esc(c.address) || '<span class="muted">—</span>'}</td>
+        <td>${esc(c.city) || '<span class="muted">—</span>'}</td>
+        <td>${nextContactBadge(c.next_contact_date)}</td>
+        <td>
+          <select class="status-inline" data-status-customer="${c.id}" aria-label="סטטוס עבור ${esc(c.full_name)}">
+            ${buildStatusOptions(c.status)}
+          </select>
+        </td>
+        <td class="col-prods">${renderProductsCell(c.products)}</td>
+        <td class="col-actions">
+          <div class="row-actions">
+            <button type="button" class="icon-btn btn-wa" data-act="wa" data-id="${c.id}" ${c.phone ? "" : "disabled"} title="${c.phone ? "שלח וואטסאפ" : "אין טלפון"}" aria-label="שלח וואטסאפ ל-${esc(c.full_name)}">${renderIcon("whatsapp", { size: 16 })}</button>
+            <button type="button" class="icon-btn btn-mail" data-act="mail" data-id="${c.id}" ${c.email ? "" : "disabled"} title="${c.email ? "שלח מייל ל-" + esc(c.email) : "אין אימייל"}" aria-label="שלח מייל ל-${esc(c.full_name)}">${renderIcon("mail", { size: 16 })}</button>
+            <button type="button" class="icon-btn" data-act="edit" data-id="${c.id}" title="פתח כרטיס לקוח" aria-label="פתח כרטיס לקוח של ${esc(c.full_name)}">${renderIcon("pencil", { size: 15 })}</button>
+          </div>
+        </td>
+      </tr>`,
+    )
+    .join("");
+
+  return `
+    <div class="table-card" tabindex="0" role="region" aria-labelledby="customersTableCaption">
+      <table id="customersTable">
+        <caption id="customersTableCaption" class="visually-hidden">רשימת לקוחות</caption>
+        <thead>
+          <tr>
+            <th scope="col"${sortHeaderAttr("full_name")}><button type="button" class="th-sort" data-sort="full_name" aria-description="ניתן למיון"><span>שם מלא</span><span class="sort-icon" aria-hidden="true">${sortIndicatorHtml("full_name")}</span></button></th>
+            <th scope="col">ת"ז/ח"פ</th>
+            <th scope="col">טלפון</th>
+            <th scope="col">כתובת מייל</th>
+            <th scope="col">פרטי כתובת</th>
+            <th scope="col">יישוב</th>
+            <th scope="col"${sortHeaderAttr("next_contact_date")}><button type="button" class="th-sort" data-sort="next_contact_date" aria-description="ניתן למיון"><span>התאריך הבא ליצירת קשר</span><span class="sort-icon" aria-hidden="true">${sortIndicatorHtml("next_contact_date")}</span></button></th>
+            <th scope="col"${sortHeaderAttr("status")}><button type="button" class="th-sort" data-sort="status" aria-description="ניתן למיון"><span>סטטוס</span><span class="sort-icon" aria-hidden="true">${sortIndicatorHtml("status")}</span></button></th>
+            <th scope="col">מוצרים / מופעים</th>
+            <th scope="col">פעולות</th>
+          </tr>
+        </thead>
+        <tbody>${rows || `<tr><td colspan="10" class="no-results">לא נמצאו לקוחות התואמים לסינון</td></tr>`}</tbody>
+      </table>
+    </div>`;
+}
+
+function reorderDesktopTableInPlace(): boolean {
+  const table = document.getElementById("customersTable") as HTMLTableElement | null;
+  if (!table || mobileQuery.matches) return false;
+  const tbody = table.tBodies[0] as (HTMLTableSectionElement & MovableParentNode) | undefined;
+  if (!tbody) return false;
+
+  const customers = visibleCustomers();
+  const rowById = new Map<number, HTMLTableRowElement>();
+  for (const row of Array.from(tbody.rows)) {
+    const id = Number(row.dataset.customerId);
+    if (Number.isFinite(id) && id > 0) rowById.set(id, row);
+  }
+  if (rowById.size !== customers.length || customers.some((c) => !rowById.has(c.id))) {
+    return false;
+  }
+
+  for (const c of customers) {
+    const row = rowById.get(c.id)!;
+    if (typeof tbody.moveBefore === "function") {
+      tbody.moveBefore(row, null);
+    } else {
+      tbody.appendChild(row);
+    }
+  }
+
+  for (const btn of table.querySelectorAll<HTMLButtonElement>("thead button.th-sort")) {
+    const key = btn.dataset.sort as SortKey | undefined;
+    const th = btn.closest("th");
+    const iconSlot = btn.querySelector<HTMLElement>(".sort-icon");
+    if (!key || !th) continue;
+    if (key === sortKey) {
+      th.setAttribute("aria-sort", sortDir === "asc" ? "ascending" : "descending");
+    } else {
+      th.removeAttribute("aria-sort");
+    }
+    if (iconSlot) {
+      iconSlot.innerHTML = sortIndicatorHtml(key);
+    }
+  }
+
+  syncFilterControls();
+  const dirLabel = sortDir === "asc" ? "סדר עולה" : "סדר יורד";
+  announcePolite(`מוין לפי ${sortColumnLabel(sortKey)}, ${dirLabel}, ${customers.length} לקוחות`);
+  return true;
 }
 
 function renderTable(): void {
@@ -320,57 +457,9 @@ function renderTable(): void {
     return;
   }
 
-  const rows = customers
-    .map(
-      (c) => `<tr>
-        <td class="col-name">
-          <button type="button" class="name-link" data-act="edit" data-id="${c.id}">${esc(c.full_name)}</button>
-          ${c.organization ? `<div class="sub-meta">${esc(c.organization)}</div>` : ""}
-        </td>
-        <td dir="ltr">${esc(c.id_number) || '<span class="muted">—</span>'}</td>
-        <td dir="ltr">${esc(c.phone) || '<span class="muted">—</span>'}</td>
-        <td dir="ltr">${c.email ? `<a class="email-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '<span class="muted">—</span>'}</td>
-        <td class="col-addr">${esc(c.address) || '<span class="muted">—</span>'}</td>
-        <td>${esc(c.city) || '<span class="muted">—</span>'}</td>
-        <td>${nextContactBadge(c.next_contact_date)}</td>
-        <td>
-          <select class="status-inline" data-status-customer="${c.id}" aria-label="סטטוס עבור ${esc(c.full_name)}">
-            ${buildStatusOptions(c.status)}
-          </select>
-        </td>
-        <td class="col-prods">${renderProductsCell(c.products)}</td>
-        <td class="col-actions">
-          <div class="row-actions">
-            <button type="button" class="icon-btn btn-wa" data-act="wa" data-id="${c.id}" ${c.phone ? "" : "disabled"} title="${c.phone ? "שלח וואטסאפ" : "אין טלפון"}" aria-label="שלח וואטסאפ">${renderIcon("whatsapp", { size: 16 })}</button>
-            <button type="button" class="icon-btn btn-mail" data-act="mail" data-id="${c.id}" ${c.email ? "" : "disabled"} title="${c.email ? "שלח מייל ל-" + esc(c.email) : "אין אימייל"}" aria-label="שלח מייל">${renderIcon("mail", { size: 16 })}</button>
-            <button type="button" class="icon-btn" data-act="edit" data-id="${c.id}" title="פתח כרטיס לקוח" aria-label="פתח כרטיס לקוח">${renderIcon("pencil", { size: 15 })}</button>
-          </div>
-        </td>
-      </tr>`,
-    )
-    .join("");
-
-  qs("#tableWrap").innerHTML = `
-    <div class="table-card">
-      <table>
-        <thead>
-          <tr>
-            <th><button type="button" class="th-sort" data-sort="full_name">שם מלא${sortIndicator("full_name")}</button></th>
-            <th>ת"ז/ח"פ</th>
-            <th>טלפון</th>
-            <th>כתובת מייל</th>
-            <th>פרטי כתובת</th>
-            <th>יישוב</th>
-            <th><button type="button" class="th-sort" data-sort="next_contact_date">התאריך הבא ליצירת קשר${sortIndicator("next_contact_date")}</button></th>
-            <th><button type="button" class="th-sort" data-sort="status">סטטוס${sortIndicator("status")}</button></th>
-            <th>מוצרים / מופעים</th>
-            <th>פעולות</th>
-          </tr>
-        </thead>
-        <tbody>${rows || `<tr><td colspan="10" class="no-results">לא נמצאו לקוחות התואמים לסינון</td></tr>`}</tbody>
-      </table>
-    </div>
-    ${renderMobileCards(customers)}`;
+  qs("#tableWrap").innerHTML = mobileQuery.matches
+    ? renderMobileCards(customers)
+    : renderDesktopTable(customers);
 }
 
 // ----------------------------------------------------------------- product chips
@@ -386,7 +475,7 @@ function renderProductChips(selected: string[]): void {
   container.innerHTML = entries
     .map(
       ([key, p]) => `
-    <label class="prod-chip ${selectedSet.has(key) ? "checked" : ""}">
+    <label class="prod-chip">
       <input type="checkbox" name="products" value="${esc(key)}" ${selectedSet.has(key) ? "checked" : ""}>
       <span>${esc(p.title)}</span>
     </label>`,
@@ -403,6 +492,7 @@ function getSelectedProducts(): string[] {
 // ----------------------------------------------------------------- actions
 async function sendWhatsapp(id: number): Promise<void> {
   const win = window.open("about:blank", "_blank");
+  if (win) win.opener = null;
   try {
     const { url } = await api<{ url: string; customer: Customer }>("POST", `/api/customers/${id}/whatsapp`);
     if (win) win.location.href = url;
@@ -411,7 +501,7 @@ async function sendWhatsapp(id: number): Promise<void> {
     await load();
   } catch (err) {
     win?.close();
-    toast(err instanceof Error ? err.message : String(err));
+    toast(err instanceof Error ? err.message : String(err), "error");
   }
 }
 
@@ -429,13 +519,15 @@ async function sendMailAction(id: number): Promise<void> {
     }
     await load();
   } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
+    toast(err instanceof Error ? err.message : String(err), "error");
   }
 }
 
 function openCreate(): void {
   if (!state) return;
   editingId = null;
+  const dlg = qs<HTMLDialogElement>("#editDlg");
+  clearDialogFeedback(dlg);
   const f = qs<HTMLFormElement>("#editForm");
   f.reset();
   (f.elements.namedItem("status") as HTMLSelectElement).value = defaultStatusKey();
@@ -445,7 +537,7 @@ function openCreate(): void {
   qs("#delBtn").hidden = true;
   qs("#logBox").hidden = true;
   qs("#followupDueWrap").hidden = true;
-  qs<HTMLDialogElement>("#editDlg").showModal();
+  dlg.showModal();
   (f.elements.namedItem("full_name") as HTMLInputElement).focus();
 }
 
@@ -454,7 +546,10 @@ async function openEdit(id: number): Promise<void> {
   const customer = state.customers.find((x) => x.id === id);
   if (!customer) return;
   editingId = id;
+  const dlg = qs<HTMLDialogElement>("#editDlg");
+  clearDialogFeedback(dlg);
   const f = qs<HTMLFormElement>("#editForm");
+  f.reset();
   const fields: Array<keyof Customer> = [
     "full_name",
     "id_number",
@@ -484,7 +579,7 @@ async function openEdit(id: number): Promise<void> {
   qs<HTMLDetailsElement>("#logBox").open = false;
 
   qs("#logList").innerHTML = "<div>טוען…</div>";
-  qs<HTMLDialogElement>("#editDlg").showModal();
+  dlg.showModal();
 
   try {
     const log = await api<MessageLogEntry[]>("GET", `/api/customers/${id}/log`);
@@ -514,36 +609,43 @@ async function openEdit(id: number): Promise<void> {
 
 async function addInlineProduct(): Promise<void> {
   const input = qs<HTMLInputElement>("#newProductInline");
+  const btn = qs<HTMLButtonElement>("#addProductInlineBtn");
   const title = input.value.trim();
   if (!title || !state) return;
-  try {
-    const saved = await api<ProductConfig>("POST", "/api/settings/products", { title });
-    const currentSelected = getSelectedProducts();
-    if (!currentSelected.includes(saved.key)) {
-      currentSelected.push(saved.key);
+  await withBusy(btn, async () => {
+    try {
+      const saved = await api<ProductConfig>("POST", "/api/settings/products", { title });
+      const currentSelected = getSelectedProducts();
+      if (!currentSelected.includes(saved.key)) {
+        currentSelected.push(saved.key);
+      }
+      state!.config.products[saved.key] = { title: saved.title };
+      const filterProduct = qs<HTMLSelectElement>("#filterProduct");
+      const keepFilterProd = filterProduct.value;
+      filterProduct.innerHTML =
+        `<option value="">מוצר / מופע: הכל</option>` +
+        Object.entries(state!.config.products)
+          .map(([k, p]) => `<option value="${esc(k)}">${esc(p.title)}</option>`)
+          .join("");
+      if (keepFilterProd && keepFilterProd in state!.config.products) {
+        filterProduct.value = keepFilterProd;
+      }
+      input.value = "";
+      renderProductChips(currentSelected);
+      toast(`המוצר "${saved.title}" נוסף ונבחר`, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
     }
-    state.config.products[saved.key] = { title: saved.title };
-    const filterProduct = qs<HTMLSelectElement>("#filterProduct");
-    const keepFilterProd = filterProduct.value;
-    filterProduct.innerHTML =
-      `<option value="">מוצר / מופע: הכל</option>` +
-      Object.entries(state.config.products)
-        .map(([k, p]) => `<option value="${esc(k)}">${esc(p.title)}</option>`)
-        .join("");
-    if (keepFilterProd && keepFilterProd in state.config.products) {
-      filterProduct.value = keepFilterProd;
-    }
-    input.value = "";
-    renderProductChips(currentSelected);
-    toast(`המוצר "${saved.title}" נוסף ונבחר`, "success");
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
+  });
 }
 
 // ------------------------------------------------------------------ events
 const settingsController = initSettingsDialog(load);
 initImportDialog(load);
+
+mobileQuery.addEventListener("change", () => {
+  if (state) renderTable();
+});
 
 qs("#newCustomerBtn").addEventListener("click", openCreate);
 
@@ -569,7 +671,9 @@ qs<HTMLSelectElement>("#mobileSort").addEventListener("change", (e) => {
   if (k && (d === "asc" || d === "desc")) {
     sortKey = k as SortKey;
     sortDir = d;
-    renderTable();
+    if (!reorderDesktopTableInPlace()) {
+      renderTable();
+    }
   }
 });
 
@@ -597,17 +701,13 @@ qs("#clearFiltersBtn").addEventListener("click", () => {
   renderTable();
 });
 
-qs("#productChips").addEventListener("change", (e) => {
-  const cb = (e.target as HTMLElement | null)?.closest<HTMLInputElement>('input[type="checkbox"]');
-  if (cb) {
-    cb.closest(".prod-chip")?.classList.toggle("checked", cb.checked);
-  }
-});
-
 qs("#addProductInlineBtn").addEventListener("click", () => void addInlineProduct());
 qs<HTMLInputElement>("#newProductInline").addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
+    if (e.isComposing || e.keyCode === 229) {
+      return;
+    }
     void addInlineProduct();
   }
 });
@@ -625,7 +725,9 @@ document.addEventListener("click", async (e) => {
       sortKey = nextKey;
       sortDir = "asc";
     }
-    renderTable();
+    if (!reorderDesktopTableInPlace()) {
+      renderTable();
+    }
     return;
   }
 
@@ -655,23 +757,23 @@ document.addEventListener("change", async (e) => {
     toast("הסטטוס עודכן", "success");
     await load();
   } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
+    toast(err instanceof Error ? err.message : String(err), "error");
     await load();
   }
 });
 
-qs("#runNow").addEventListener("click", async () => {
-  try {
-    await api("POST", "/api/run-followups");
-    toast("הבדיקה הושלמה", "success");
-    await load();
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
+qs<HTMLButtonElement>("#runNow").addEventListener("click", async (e) => {
+  const btn = e.currentTarget as HTMLButtonElement;
+  await withBusy(btn, async () => {
+    try {
+      await api("POST", "/api/run-followups");
+      toast("הבדיקה הושלמה", "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
+  });
 });
-
-qs("#cancelBtn").addEventListener("click", () => qs<HTMLDialogElement>("#editDlg").close());
-qs("#closeEditX").addEventListener("click", () => qs<HTMLDialogElement>("#editDlg").close());
 
 qs<HTMLFormElement>("#editForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -696,33 +798,64 @@ qs<HTMLFormElement>("#editForm").addEventListener("submit", async (e) => {
     payload.followup_due_at = String(fd.get("followup_due_at") ?? "") || null;
   }
 
-  try {
-    if (editingId === null) {
-      await api<Customer>("POST", "/api/customers", payload);
-      toast("הלקוח נוסף", "success");
-    } else {
-      await api<Customer>("PUT", `/api/customers/${editingId}`, payload);
-      toast("השינויים נשמרו", "success");
+  await withFormBusy(form, async () => {
+    try {
+      const wasCreate = editingId === null;
+      if (wasCreate) {
+        await api<Customer>("POST", "/api/customers", payload);
+      } else {
+        await api<Customer>("PUT", `/api/customers/${editingId}`, payload);
+      }
+      qs<HTMLDialogElement>("#editDlg").close();
+      toast(wasCreate ? "הלקוח נוסף" : "השינויים נשמרו", "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
     }
-    qs<HTMLDialogElement>("#editDlg").close();
-    await load();
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
+  });
 });
 
-qs("#delBtn").addEventListener("click", async () => {
+qs<HTMLButtonElement>("#delBtn").addEventListener("click", async (e) => {
   if (editingId === null) return;
-  if (!confirm("למחוק את הלקוח לצמיתות?")) return;
-  try {
-    await api("DELETE", `/api/customers/${editingId}`);
-    qs<HTMLDialogElement>("#editDlg").close();
-    toast("הלקוח נמחק", "success");
-    await load();
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err));
-  }
+  const btn = e.currentTarget as HTMLButtonElement;
+  const customer = state?.customers.find((c) => c.id === editingId);
+  const confirmed = await confirmAction({
+    title: "מחיקת לקוח",
+    message: customer ? `למחוק את "${customer.full_name}" לצמיתות?` : "למחוק את הלקוח לצמיתות?",
+    confirmLabel: "מחק לקוח",
+  });
+  if (!confirmed) return;
+  await withBusy(btn, async () => {
+    try {
+      await api("DELETE", `/api/customers/${editingId}`);
+      qs<HTMLDialogElement>("#editDlg").close();
+      toast("הלקוח נמחק", "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    }
+  });
 });
+
+function shouldSkipBackgroundRefresh(): boolean {
+  if (document.hidden) return true;
+  if (document.querySelector("dialog[open]")) return true;
+  const tableWrap = document.getElementById("tableWrap");
+  if (tableWrap && document.activeElement && tableWrap.contains(document.activeElement)) {
+    return true;
+  }
+  return false;
+}
 
 void load();
-window.setInterval(() => void load(), 60_000);
+window.setInterval(() => {
+  if (!shouldSkipBackgroundRefresh()) {
+    void load();
+  }
+}, 60_000);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - lastLoadedAt >= 60_000 && !shouldSkipBackgroundRefresh()) {
+    void load();
+  }
+});

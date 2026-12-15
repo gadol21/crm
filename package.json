@@ -15,11 +15,14 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.12",
+    "@microsoft/focusgroup-polyfill": "^1.6.0",
     "@modelcontextprotocol/server": "^2.5.0",
+    "@oddbird/popover-polyfill": "^0.7.3",
     "fast-xml-parser": "^5.0.9",
     "fflate": "^0.8.2",
     "hono": "^4.7.6",
     "iconv-lite": "^0.6.3",
+    "invokers-polyfill": "^1.0.5",
     "mysql2": "^3.14.0",
     "nodemailer": "^10.6.7",
     "zod": "^4.6.7"
